@@ -2,28 +2,37 @@ import joblib
 import argparse
 import numpy as np
 import rasterio
+import re
 from pathlib import Path
 from rasterio.transform import from_origin
 from rasterio.warp import transform_bounds
 from tensorflow import keras
 
 import functions
-from functions import bands, build_features, contours, dst_crs, out_dir, res, FOREST_NDVI_MIN, MIN_PIXELS, batch_size_pred
+from functions import bands, build_features, contours, dst_crs, out_dir, res, FOREST_NDVI_MIN, MIN_PIXELS, batch_size_pred, dn_offset
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--model", default="cnn", choices=["rf", "cnn", "unet"], help="model to use (default: cnn)")
 parser.add_argument("--bands-dir", type=Path, default=Path("outputs/new_sentinel"), help="folder of the .tif bands of the new zone")
 parser.add_argument("--scene-before", default="S2B_MSIL2A_20170823T103019_R108_T31UGP_20210201T081140", help="name of the scene of the first date, without the band suffix")
 parser.add_argument("--scene-after", default="S2A_MSIL2A_20230810T103631_R008_T32ULU_20241022T015940", help="name of the scene of the second date, without the band suffix")
+parser.add_argument("--out-dir", type=Path, default=out_dir, help="folder where the prediction results are saved")
+parser.add_argument("--name", default=None, help="base name of the output files (default: newzone_<model>)")
 args = parser.parse_args()
 
 # Settings
 model_name = args.model
 model_dir = Path("outputs/results")
+out_dir = args.out_dir
+out_dir.mkdir(parents=True, exist_ok=True)
 
 new_bands_dir = args.bands_dir
 new_scenes = {2017: args.scene_before, 2023: args.scene_after}
-new_offset = {2017: 0, 2023: 1000}
+
+offset_before = dn_offset(args.scene_before)
+offset_after = dn_offset(args.scene_after)
+
+new_offset = {2017: offset_before, 2023: offset_after}
 
 functions.scenes, functions.offset, functions.bands_dir = new_scenes, new_offset, new_bands_dir
 
@@ -111,7 +120,7 @@ detected = np.nan_to_num(proba, nan=0) >= threshold
 print(model_name, "| threshold", round(threshold, 2), "| detected pixels:", int(detected.sum()),
       "=", round(detected.sum() * res**2 / 1e4), "ha")
 
-run_name = "newzone_" + model_name
+run_name = args.name if args.name is not None else "newzone_" + model_name
 n_run = 1
 while (out_dir / (run_name + "_probability.tif")).exists() or (out_dir / (run_name + "_detections.gpkg")).exists():
     n_run += 1

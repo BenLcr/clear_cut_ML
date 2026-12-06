@@ -64,3 +64,11 @@ val.to_file(outlines_dir / "contours_val.gpkg", driver="GPKG")
 print("Validation dataset saved in", outlines_dir / "contours_val.gpkg")
 test.to_file(outlines_dir / "contours_test.gpkg", driver="GPKG")
 print("Test dataset saved in", outlines_dir / "contours_test.gpkg")
+
+# Block grid with the set of each block, read by the training scripts
+grid["set"] = "unused"
+grid.loc[train_blocks, "set"] = "train"
+grid.loc[val_blocks, "set"] = "validation"
+grid.loc[test_blocks, "set"] = "test"
+grid.to_file(outlines_dir / "spatial_split.gpkg", driver="GPKG")
+print("Block split saved in", outlines_dir / "spatial_split.gpkg")

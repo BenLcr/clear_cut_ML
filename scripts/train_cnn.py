@@ -61,7 +61,7 @@ std = X[train_mask.reshape(-1)].std(axis=0)
 X_grid = np.nan_to_num((X_grid - mean) / std).astype("float32")
 
 # PATCH
-patch_size = 7
+patch_size = 13
 pad = patch_size // 2
 X_padded = np.pad(X_grid, ((pad, pad), (pad, pad), (0, 0)), mode="reflect")
 
@@ -77,8 +77,10 @@ model = keras.models.Sequential()
 model.add(keras.layers.Input(shape=(patch_size, patch_size, len(feats))))
 model.add(keras.layers.Conv2D(32, (3, 3), activation="relu", padding="same"))
 model.add(keras.layers.BatchNormalization())
+model.add(keras.layers.MaxPooling2D(pool_size=(2, 2)))
 model.add(keras.layers.Conv2D(64, (3, 3), activation="relu", padding="same"))
 model.add(keras.layers.BatchNormalization())
+model.add(keras.layers.MaxPooling2D(pool_size=(2, 2)))
 model.add(keras.layers.Flatten())
 model.add(keras.layers.Dropout(0.3))
 model.add(keras.layers.Dense(64, activation="relu"))
@@ -95,7 +97,7 @@ history = model.fit(
     y=y_train,
     verbose=1,
     epochs=30,
-    batch_size=256,
+    batch_size=128,
     validation_data=(X_val_patches, y_val),
     callbacks=[early_stop]
 )

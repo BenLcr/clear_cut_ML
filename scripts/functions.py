@@ -4,44 +4,64 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 from rasterio.features import shapes
-from rasterio.transform import from_origin
+from rasterio.transform import Affine, from_origin
 from rasterio.warp import Resampling, reproject
 from scipy import ndimage as ndi
 from shapely.geometry import shape
 
 # SETTINGS
-# The first and the last date of the images 
-first_year = 2018
-last_year = 2023
+ZONE = "bauges"
 
-# the first image gives the grid (CRS, pixel size, extent) everything is aligned on
-ref_file = "outputs/sentinel/S2B_MSIL2A_20170823T103019_R108_T31UGP_20210201T081140_B04.tif"
+ZONES = {
+    "vosges": {
+        "first_year": 2018, "last_year": 2023,
+        "dates": ["2017-08-01/2017-08-31", "2023-08-01/2023-08-31"],  # before / after, a day or a period
+        "bbox": (6.65, 47.85, 6.95, 48.10),         # lon_min, lat_min, lon_max, lat_max (EPSG:4326)
+        "workdir": Path("outputs/"),
+        "dst_crs": "EPSG:32632",
+        "scenes": {2017: "S2B_MSIL2A_20170823T103019_R108_T31UGP_20210201T081140",
+                   2023: "S2A_MSIL2A_20230810T103631_R008_T32ULU_20241022T015940"},
+    },
+    "bauges": {
+        "first_year": 2018, "last_year": 2023,
+        "dates": ["2017-08-18", "2023-08-22"],
+        "bbox": (5.91, 45.48, 6.43, 45.89),
+        "workdir": Path("outputs/bauges/"),
+        "dst_crs": "EPSG:2154",
+        "scenes": {2017: "S2A_MSIL2A_20170818T103021_R108_T31TGL_20210201T044606",
+                   2023: "S2B_MSIL2A_20230822T102609_R108_T31TGL_20230822T161134"},
+    },
+}
 
-# Modify this part depending on the study area and period :)
-dates = ["2017-08-01/2017-08-31", "2023-08-01/2023-08-31"]   # before / after, each a day or a period like "2017-08-01/2017-08-31"
-bbox = (6.65, 47.85, 6.95, 48.10)   # lon_min, lat_min, lon_max, lat_max (EPSG:4326)
+zone = ZONES[ZONE]
+first_year, last_year = zone["first_year"], zone["last_year"]
+dates, bbox = zone["dates"], zone["bbox"]
 bands = ["B02", "B03", "B04", "B08", "B11"]
 
 # DIRECTORIES
-workdir = Path("outputs/")
+workdir = zone["workdir"]
 out_dir = workdir / "results"
-out_dir.mkdir(exist_ok=True)
+out_dir.mkdir(parents=True, exist_ok=True)
 out_sentinel = workdir / "sentinel"
 catalog_file = workdir / "hansen_contours.gpkg"
 dataset_file = workdir / "dataset.npz"
 bands_dir = workdir / "sentinel"
-outlines_dir = workdir / "outlines"
+outlines_dir = workdir / ("outlines" if ZONE == "vosges" else "split")
+outlines_dir.mkdir(parents=True, exist_ok=True)
 
-dst_crs = "EPSG:32632"
+dst_crs = zone["dst_crs"]
 res = 10
 seed = 200
 
-scenes = {
-    2017: "S2B_MSIL2A_20170823T103019_R108_T31UGP_20210201T081140",  # TO MODIFY
-    2023: "S2A_MSIL2A_20230810T103631_R008_T32ULU_20241022T015940",
-}
+scenes = zone["scenes"]   # TO MODIFY
 
-offset = {2017: 0, 2023: 1000}   # processing baseline >= 04.00 adds 1000 to the values
+def dn_offset(scene):
+    # processing baseline >= 04.00 (processed from 25 Jan 2022) adds 1000 to the values
+    return 1000 if scene.split("_")[-1][:8] >= "20220125" else 0
+
+offset = {year: dn_offset(scene) for year, scene in scenes.items()}
+
+ref_file = str(bands_dir / (scenes[2017] + "_B04.tif"))
 
 FOREST_NDVI_MIN = 0.6
 MIN_PIXELS = 5
@@ -98,9 +118,22 @@ def load_dataset(file):
     transform = Affine(*data["transform"])
     return X, data["label"], data["mask"], data["sets"], feats, transform
 
-def build_features(H, W, transform):
+def match_radiometry(pre, post):
+    # scale each band of the "after" image so that its median over stable forest equals the one of the
+    ndvi_pre = (pre["B08"] - pre["B04"]) / (pre["B08"] + pre["B04"])
+    ndvi_post = (post["B08"] - post["B04"]) / (post["B08"] + post["B04"])
+    stable = (ndvi_pre > FOREST_NDVI_MIN) & (np.abs(ndvi_pre - ndvi_post) < 0.1)
+    for b in bands:
+        stable &= np.isfinite(pre[b]) & np.isfinite(post[b])
+    if stable.sum() < 1000:
+        return post
+    return {b: post[b] * np.median(pre[b][stable]) / np.median(post[b][stable]) for b in bands}
+
+def build_features(H, W, transform, match=False):
     pre = {b: load_band(bands_dir / (scenes[2017] + "_" + b + ".tif"), offset[2017], H, W, transform) for b in bands}
     post = {b: load_band(bands_dir / (scenes[2023] + "_" + b + ".tif"), offset[2023], H, W, transform) for b in bands}
+    if match:
+        post = match_radiometry(pre, post)
 
     ndvi_pre = (pre["B08"] - pre["B04"]) / (pre["B08"] + pre["B04"])
     ndvi_post = (post["B08"] - post["B04"]) / (post["B08"] + post["B04"])
