@@ -6,7 +6,7 @@ from rasterio.features import rasterize
 import tensorflow as tf
 from tensorflow import keras
 
-from functions import dataset_file, build_features, catalog_file, outlines_dir, contours, dst_crs, make_grid, out_dir, res, scores, seed, NEG_RATIO, FOREST_NDVI_MIN, MIN_PIXELS
+from functions import ZONE, build_features, catalog_file, split_dir, new_model_dir, new_prediction_dir, training_config, write_txt, contours, dst_crs, make_grid, res, scores, seed, NEG_RATIO, FOREST_NDVI_MIN, MIN_PIXELS
 
 rng = np.random.default_rng(seed)
 
@@ -23,7 +23,7 @@ X_grid = X.reshape(H, W, len(feats))
 mask = (ndvi_pre > FOREST_NDVI_MIN) & np.isfinite(X).all(axis=1).reshape(H, W)
 
 # SETS: the block grid as a map of pixels, 0 = unused, 1 = train, 2 = val, 3 = test
-grid = gpd.read_file(outlines_dir / "spatial_split.gpkg")
+grid = gpd.read_file(split_dir / "spatial_split.gpkg")
 set_code = {"train": 1, "validation": 2, "test": 3}
 sets = rasterize(((g, set_code[s]) for g, s in zip(grid.geometry, grid["set"]) if s in set_code),
                  out_shape=(H, W), transform=transform, fill=0, dtype="uint8")
@@ -31,7 +31,7 @@ sets = rasterize(((g, set_code[s]) for g, s in zip(grid.geometry, grid["set"]) i
 # LABELS: label = True where there is a cut.
 label = np.zeros((H, W), bool)
 for k, name in {1: "train", 2: "val", 3: "test"}.items():
-    cuts = gpd.read_file(outlines_dir / f"contours_{name}.gpkg")
+    cuts = gpd.read_file(split_dir / f"contours_{name}.gpkg")
     if len(cuts) == 0:
         continue
     cut_px = rasterize(cuts.geometry, out_shape=(H, W), transform=transform, dtype="uint8") > 0
@@ -196,12 +196,26 @@ print("UNET | threshold", round(best_threshold, 2),
       "| test: precision", round(precision, 3), "recall", round(recall, 3), "IoU", round(iou, 3))
 
 # SAVE MODEL
-model.save(str(out_dir / "unet.keras"))
-np.savez(out_dir / "unet.npz", mean=mean, std=std, feats=np.array(feats), threshold=best_threshold, patch_size=patch_size, **{f"history_{k}": v for k, v in history.history.items()})
-print("model saved in", out_dir / "unet.keras")
+model_dir = new_model_dir("unet")
+model.save(str(model_dir / "model.keras"))
+np.savez(model_dir / "params.npz", mean=mean, std=std, feats=np.array(feats), threshold=best_threshold, patch_size=patch_size)
+np.savez(model_dir / "history.npz", **history.history)
+write_txt(model_dir / "config.txt", training_config("unet", patch_size=patch_size, epochs_max=30, epochs_done=len(loss),
+                                                    batch_size=32, N_POS=N_POS, N_NEG=N_NEG, N_VAL=N_VAL, features=feats))
+write_txt(model_dir / "metrics.txt", {"threshold": round(best_threshold, 2), "test precision": round(precision, 3),
+                                      "test recall": round(recall, 3), "test IoU": round(iou, 3),
+                                      "best val_loss": round(min(val_loss), 4)})
+print("model saved in", model_dir)
+
+# OUTPUTS (prediction on the training zone)
+pred_dir = new_prediction_dir(ZONE, model_dir.name)
+profile = dict(driver="GTiff", height=H, width=W, count=1, crs=dst_crs, transform=transform)
+with rasterio.open(pred_dir / "probability.tif", "w", dtype="float32", nodata=np.nan, **profile) as dst:
+    dst.write(proba, 1)
 
 # OUTLINE DETECTION
 detected = mask & (proba >= best_threshold)
 det = contours(detected, transform, MIN_PIXELS)
-det.to_file(out_dir / "detections_unet.gpkg", driver="GPKG")
-print(len(det), "detections,", round(det["area_ha"].sum()), "ha, saved in", out_dir)
+det.to_file(pred_dir / "detections.gpkg", driver="GPKG")
+write_txt(pred_dir / "config.txt", {"model_dir": model_dir, "zone": ZONE, "threshold": round(best_threshold, 2)})
+print(len(det), "detections,", round(det["area_ha"].sum()), "ha, saved in", pred_dir)

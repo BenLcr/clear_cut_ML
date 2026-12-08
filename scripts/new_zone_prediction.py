@@ -9,24 +9,25 @@ from rasterio.warp import transform_bounds
 from tensorflow import keras
 
 import functions
-from functions import bands, build_features, contours, dst_crs, out_dir, res, FOREST_NDVI_MIN, MIN_PIXELS, batch_size_pred, dn_offset
+from functions import bands, build_features, contours, dst_crs, res, FOREST_NDVI_MIN, MIN_PIXELS, batch_size_pred, dn_offset, zone_dirs, latest_model_dir, new_prediction_dir, write_txt
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--zone", required=True, help="name of the zone to predict")
 parser.add_argument("--model", default="cnn", choices=["rf", "cnn", "unet"], help="model to use (default: cnn)")
-parser.add_argument("--bands-dir", type=Path, default=Path("outputs/new_sentinel"), help="folder of the .tif bands of the new zone")
-parser.add_argument("--scene-before", default="S2B_MSIL2A_20170823T103019_R108_T31UGP_20210201T081140", help="name of the scene of the first date, without the band suffix")
-parser.add_argument("--scene-after", default="S2A_MSIL2A_20230810T103631_R008_T32ULU_20241022T015940", help="name of the scene of the second date, without the band suffix")
-parser.add_argument("--out-dir", type=Path, default=out_dir, help="folder where the prediction results are saved")
-parser.add_argument("--name", default=None, help="base name of the output files (default: newzone_<model>)")
+parser.add_argument("--model-dir", type=Path, default=None, help="training run to use, e.g. outputs/models/unet_bauges_20261208-1420 (default: latest run of --model)")
+parser.add_argument("--bands-dir", type=Path, default=None, help="folder of the .tif bands of the new zone")
+parser.add_argument("--scene-before", required=True, help="name of the scene of the first date, without the band suffix")
+parser.add_argument("--scene-after", required=True, help="name of the scene of the second date, without the band suffix")
+parser.add_argument("--out-dir", type=Path, default=None, help="folder where the prediction results are saved")
+parser.add_argument("--name", default=None, help="base name of the result folder (default: name of the model run)")
 args = parser.parse_args()
 
 # Settings
-model_name = args.model
-model_dir = Path("outputs/results")
-out_dir = args.out_dir
-out_dir.mkdir(parents=True, exist_ok=True)
+model_dir = args.model_dir if args.model_dir is not None else latest_model_dir(args.model)
+model_name = model_dir.name.split("_")[0]   # rf, cnn or unet
+print("model:", model_dir)
 
-new_bands_dir = args.bands_dir
+new_bands_dir = args.bands_dir if args.bands_dir is not None else zone_dirs(args.zone)["sentinel"]
 new_scenes = {2017: args.scene_before, 2023: args.scene_after}
 
 offset_before = dn_offset(args.scene_before)
@@ -67,16 +68,16 @@ print("forest pixels:", int(mask.sum()), "=", round(100 * mask.mean(), 1), "% of
 proba = np.full((H, W), np.nan, dtype="float32")
 
 if model_name == "rf":
-    saved = joblib.load(model_dir / "random_forest.joblib")
+    saved = joblib.load(model_dir / "model.joblib")
     threshold = saved["threshold"]
     proba[mask] = saved["model"].predict_proba(X[mask.reshape(-1)])[:, 1]
 
 elif model_name == "unet":
-    model = keras.models.load_model(model_dir / (model_name + ".keras"))
+    model = keras.models.load_model(model_dir / "model.keras")
     flexible = keras.models.clone_model(model, input_tensors=keras.Input(shape=(None, None, model.input_shape[-1])))
     flexible.set_weights(model.get_weights())
     model = flexible
-    norm = np.load(model_dir / (model_name + ".npz"))
+    norm = np.load(model_dir / "params.npz")
     threshold = float(norm["threshold"])
     X_grid = np.nan_to_num((X.reshape(H, W, len(feats)) - norm["mean"]) / norm["std"]).astype("float32")
     
@@ -95,8 +96,8 @@ elif model_name == "unet":
     proba[~mask] = np.nan
 
 elif model_name =="cnn":
-    model = keras.models.load_model(model_dir / (model_name + ".keras"))
-    norm = np.load(model_dir / (model_name + ".npz"))
+    model = keras.models.load_model(model_dir / "model.keras")
+    norm = np.load(model_dir / "params.npz")
     threshold = float(norm["threshold"])
     X_grid = np.nan_to_num((X.reshape(H, W, len(feats)) - norm["mean"]) / norm["std"]).astype("float32")
 
@@ -113,23 +114,23 @@ elif model_name =="cnn":
     proba[mask] = np.concatenate(preds)
 
 else:
-    print(model_name, " is unknown.")
+    raise ValueError(f"unknown model type: {model_name}")
 
 # OUTPUTS
 detected = np.nan_to_num(proba, nan=0) >= threshold
 print(model_name, "| threshold", round(threshold, 2), "| detected pixels:", int(detected.sum()),
       "=", round(detected.sum() * res**2 / 1e4), "ha")
 
-run_name = args.name if args.name is not None else "newzone_" + model_name
-n_run = 1
-while (out_dir / (run_name + "_probability.tif")).exists() or (out_dir / (run_name + "_detections.gpkg")).exists():
-    n_run += 1
-    run_name = f"newzone_{model_name}_{n_run}"
- 
+pred_dir = new_prediction_dir(args.zone, args.name if args.name is not None else model_dir.name, args.out_dir)
+
 profile = dict(driver="GTiff", height=H, width=W, count=1, crs=dst_crs, transform=transform)
-with rasterio.open(out_dir / (run_name + "_probability.tif"), "w", dtype="float32", nodata=np.nan, **profile) as dst:
+with rasterio.open(pred_dir / "probability.tif", "w", dtype="float32", nodata=np.nan, **profile) as dst:
     dst.write(proba, 1)
- 
+
 det = contours(detected, transform, MIN_PIXELS)
-det.to_file(out_dir / (run_name + "_detections.gpkg"), driver="GPKG")
-print(len(det), "detections,", round(det["area_ha"].sum()), "ha, saved in", out_dir, "as", run_name)
+det.to_file(pred_dir / "detections.gpkg", driver="GPKG")
+write_txt(pred_dir / "config.txt", {"model_dir": model_dir, "zone": args.zone, "bands_dir": new_bands_dir,
+                                    "scene_before": args.scene_before, "scene_after": args.scene_after,
+                                    "threshold": round(threshold, 2), "detections": len(det),
+                                    "area_ha": round(det["area_ha"].sum())})
+print(len(det), "detections,", round(det["area_ha"].sum()), "ha, saved in", pred_dir)

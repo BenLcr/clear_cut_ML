@@ -14,7 +14,7 @@ from rioxarray.merge import merge_arrays
 from shapely.geometry import shape
 from shapely.ops import unary_union
 
-from functions import catalog_file, first_year, last_year, ref_file, workdir
+from functions import catalog_file, first_year, last_year, ref_file, hansen_mask_file
 
 BASE_URL = ("https://storage.googleapis.com/earthenginepartners-hansen/GFC-2024-v1.12/"
             "Hansen_GFC-2024-v1.12_lossyear_{tile}.tif")
@@ -28,7 +28,7 @@ def parse_args():
     p.add_argument("--input", type=Path, default=ref_file)
     p.add_argument("--first-year", type=int, default=first_year,)
     p.add_argument("--last-year", type=int, default=last_year)
-    p.add_argument("--mask", default=str(workdir / "hansen_mask.tif"))
+    p.add_argument("--mask", default=str(hansen_mask_file))
     p.add_argument("--contours", default=str(catalog_file))
     return p.parse_args()
 

@@ -4,7 +4,7 @@ from rasterio.features import rasterize
 from scipy import ndimage as ndi
 from shapely.geometry import box
 
-from functions import dst_crs, make_grid, seed, workdir, catalog_file, dataset_file, outlines_dir
+from functions import dst_crs, make_grid, seed, catalog_file, split_dir
 
 # Settings
 TRAIN_SPLIT = 0.7
@@ -12,6 +12,7 @@ VALIDATION_SPLIT = 0.15
 
 block_size = 1000       # m, size of the square val / test blocks
 rng = np.random.default_rng(seed)
+split_dir.mkdir(parents=True, exist_ok=True)
 
 contours_ref_gdf = gpd.read_file(catalog_file).to_crs(dst_crs)
 H, W, transform = make_grid(contours_ref_gdf)
@@ -58,17 +59,17 @@ print("Train :", len(train))
 print("Validation :", len(val))
 print("Test :", len(test))
 
-train.to_file(outlines_dir / "contours_train.gpkg", driver="GPKG")
-print("Train dataset saved in", outlines_dir / "contours_train.gpkg")
-val.to_file(outlines_dir / "contours_val.gpkg", driver="GPKG")
-print("Validation dataset saved in", outlines_dir / "contours_val.gpkg")
-test.to_file(outlines_dir / "contours_test.gpkg", driver="GPKG")
-print("Test dataset saved in", outlines_dir / "contours_test.gpkg")
+train.to_file(split_dir / "contours_train.gpkg", driver="GPKG")
+print("Train dataset saved in", split_dir / "contours_train.gpkg")
+val.to_file(split_dir / "contours_val.gpkg", driver="GPKG")
+print("Validation dataset saved in", split_dir / "contours_val.gpkg")
+test.to_file(split_dir / "contours_test.gpkg", driver="GPKG")
+print("Test dataset saved in", split_dir / "contours_test.gpkg")
 
 # Block grid with the set of each block, read by the training scripts
 grid["set"] = "unused"
 grid.loc[train_blocks, "set"] = "train"
 grid.loc[val_blocks, "set"] = "validation"
 grid.loc[test_blocks, "set"] = "test"
-grid.to_file(outlines_dir / "spatial_split.gpkg", driver="GPKG")
-print("Block split saved in", outlines_dir / "spatial_split.gpkg")
+grid.to_file(split_dir / "spatial_split.gpkg", driver="GPKG")
+print("Block split saved in", split_dir / "spatial_split.gpkg")

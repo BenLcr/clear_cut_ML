@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 
 import geopandas as gpd
@@ -17,7 +18,6 @@ ZONES = {
         "first_year": 2018, "last_year": 2023,
         "dates": ["2017-08-01/2017-08-31", "2023-08-01/2023-08-31"],  # before / after, a day or a period
         "bbox": (6.65, 47.85, 6.95, 48.10),         # lon_min, lat_min, lon_max, lat_max (EPSG:4326)
-        "workdir": Path("outputs/"),
         "dst_crs": "EPSG:32632",
         "scenes": {2017: "S2B_MSIL2A_20170823T103019_R108_T31UGP_20210201T081140",
                    2023: "S2A_MSIL2A_20230810T103631_R008_T32ULU_20241022T015940"},
@@ -26,7 +26,6 @@ ZONES = {
         "first_year": 2018, "last_year": 2023,
         "dates": ["2017-08-18", "2023-08-22"],
         "bbox": (5.91, 45.48, 6.43, 45.89),
-        "workdir": Path("outputs/bauges/"),
         "dst_crs": "EPSG:2154",
         "scenes": {2017: "S2A_MSIL2A_20170818T103021_R108_T31TGL_20210201T044606",
                    2023: "S2B_MSIL2A_20230822T102609_R108_T31TGL_20230822T161134"},
@@ -39,15 +38,30 @@ dates, bbox = zone["dates"], zone["bbox"]
 bands = ["B02", "B03", "B04", "B08", "B11"]
 
 # DIRECTORIES
-workdir = zone["workdir"]
-out_dir = workdir / "results"
-out_dir.mkdir(parents=True, exist_ok=True)
-out_sentinel = workdir / "sentinel"
-catalog_file = workdir / "hansen_contours.gpkg"
-dataset_file = workdir / "dataset.npz"
-bands_dir = workdir / "sentinel"
-outlines_dir = workdir / ("outlines" if ZONE == "vosges" else "split")
-outlines_dir.mkdir(parents=True, exist_ok=True)
+OUTPUTS = Path("outputs")
+models_dir = OUTPUTS / "models"
+predictions_dir = OUTPUTS / "predictions"
+
+def zone_dirs(name):
+    root = OUTPUTS / "zones" / name
+    return {
+        "root": root,
+        "sentinel": root / "sentinel",
+        "hansen_mask": root / "hansen" / "mask.tif",
+        "catalog": root / "hansen" / "contours.gpkg",
+        "dataset_dir": root / "dataset",
+        "dataset": root / "dataset" / "dataset.npz",
+        "split": root / "dataset" / "split",
+    }
+
+paths = zone_dirs(ZONE)
+workdir = paths["root"]
+out_sentinel = bands_dir = paths["sentinel"]
+hansen_mask_file = paths["hansen_mask"]
+catalog_file = paths["catalog"]
+dataset_dir = paths["dataset_dir"]
+dataset_file = paths["dataset"]
+split_dir = paths["split"]
 
 dst_crs = zone["dst_crs"]
 res = 10
@@ -70,7 +84,37 @@ NEG_RATIO = 5
 batch_size_pred = 65536
 
 # FUNCTIONS 
+def training_config(model_name, **extra):
+    return {"model": model_name, "zone": ZONE, "date": f"{datetime.now():%Y-%m-%d %H:%M}",
+            "scene_before": scenes[2017], "scene_after": scenes[2023], "bands": bands,
+            "dst_crs": dst_crs, "res": res, "seed": seed, "FOREST_NDVI_MIN": FOREST_NDVI_MIN,
+            "MIN_PIXELS": MIN_PIXELS, "NEG_RATIO": NEG_RATIO, **extra}
 
+def new_model_dir(model_name):
+    d = models_dir / f"{model_name}_{ZONE}_{datetime.now():%Y%m%d-%H%M}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+def latest_model_dir(model_name):
+    runs = sorted(models_dir.glob(model_name + "_*"), key=lambda d: d.name.rsplit("_", 1)[-1])
+    if not runs:
+        raise FileNotFoundError(f"no trained '{model_name}' model in {models_dir}")
+    return runs[-1]
+
+def new_prediction_dir(zone_name, name, parent=None):
+    parent = parent if parent is not None else predictions_dir / zone_name
+    d, n = parent / name, 1
+    while d.exists() and any(d.iterdir()):
+        n += 1
+        d = parent / f"{name}_{n}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+def write_txt(file, info):
+    with open(file, "w", encoding="utf-8") as f:
+        for k, v in info.items():
+            f.write(f"{k}: {v}\n")
+            
 def make_grid(cat, margin=500):
     # grid with 10 m pixels covering all the polygons of the catalog plus margin meters around
     xmin, ymin, xmax, ymax = cat.total_bounds
