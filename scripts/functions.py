@@ -84,11 +84,55 @@ NEG_RATIO = 5
 batch_size_pred = 65536
 
 # FUNCTIONS 
-def training_config(model_name, **extra):
-    return {"model": model_name, "zone": ZONE, "date": f"{datetime.now():%Y-%m-%d %H:%M}",
-            "scene_before": scenes[2017], "scene_after": scenes[2023], "bands": bands,
-            "dst_crs": dst_crs, "res": res, "seed": seed, "FOREST_NDVI_MIN": FOREST_NDVI_MIN,
-            "MIN_PIXELS": MIN_PIXELS, "NEG_RATIO": NEG_RATIO, **extra}
+def read_txt(file):
+    info = {}
+    if Path(file).exists():
+        for line in Path(file).read_text(encoding="utf-8").splitlines():
+            if ": " in line:
+                k, v = line.split(": ", 1)
+                info[k] = v
+    return info
+
+def keras_architecture(model):
+    keys = ["filters", "kernel_size", "strides", "pool_size", "units", "rate", "activation", "padding"]
+    lines = []
+    for layer in model.layers:
+        cfg = layer.get_config()
+        params = ", ".join(f"{k}={cfg[k]}" for k in keys if k in cfg)
+        lines.append(f"{layer.__class__.__name__}({params}) -> {tuple(layer.output.shape)}")
+    return lines
+
+def training_config(model_name, H, W, features, **extra):
+    config = {
+        # run
+        "model": model_name, "zone": ZONE, "date": f"{datetime.now():%Y-%m-%d %H:%M}", "seed": seed,
+        # data
+        "scene_before": scenes[2017], "scene_after": scenes[2023],
+        "dn_offset_before": offset[2017], "dn_offset_after": offset[2023],
+        "bands": bands, "dates": dates, "bbox": bbox,
+        "hansen_loss_years": f"{first_year}-{last_year}", "catalog_file": catalog_file,
+        "dst_crs": dst_crs, "res": res, "grid": f"{H} x {W} px", "grid_margin_m": 500,
+        "features": features, "n_features": len(features), "radiometric_matching": False,
+        "FOREST_NDVI_MIN": FOREST_NDVI_MIN,
+        # post-processing
+        "MIN_PIXELS": MIN_PIXELS, "thresholds_tested": "0.05 to 0.95 by 0.05",
+        "threshold_choice": "max IoU on the validation pixels",
+    }
+    # spatial split written by create_dataset.py
+    config.update({"split | " + k: v for k, v in read_txt(split_dir / "config.txt").items()})
+    config.update(extra)
+    return config
+
+def prediction_config(model_dir, zone_name, threshold, det, **extra):
+    config = {"model_dir": model_dir, "model": Path(model_dir).name.split("_")[0], "zone": zone_name,
+              "date": f"{datetime.now():%Y-%m-%d %H:%M}"}
+    config.update(extra)
+    config.update({"threshold": round(float(threshold), 2), "threshold_source": "model (max IoU on validation)",
+                   "FOREST_NDVI_MIN": FOREST_NDVI_MIN, "MIN_PIXELS": MIN_PIXELS,
+                   "detections": len(det), "area_ha": round(det["area_ha"].sum()) if len(det) else 0})
+    config.update({"model metrics | " + k: v for k, v in read_txt(Path(model_dir) / "metrics.txt").items()})
+    config.update({"model config | " + k: v for k, v in read_txt(Path(model_dir) / "config.txt").items()})
+    return config
 
 def new_model_dir(model_name):
     d = models_dir / f"{model_name}_{ZONE}_{datetime.now():%Y%m%d-%H%M}"

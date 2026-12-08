@@ -9,7 +9,7 @@ from rasterio.warp import transform_bounds
 from tensorflow import keras
 
 import functions
-from functions import bands, build_features, contours, dst_crs, res, FOREST_NDVI_MIN, MIN_PIXELS, batch_size_pred, dn_offset, zone_dirs, latest_model_dir, new_prediction_dir, write_txt
+from functions import bands, build_features, contours, dst_crs, res, FOREST_NDVI_MIN, MIN_PIXELS, batch_size_pred, dn_offset, zone_dirs, latest_model_dir, new_prediction_dir, write_txt, prediction_config
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--zone", required=True, help="name of the zone to predict")
@@ -129,8 +129,10 @@ with rasterio.open(pred_dir / "probability.tif", "w", dtype="float32", nodata=np
 
 det = contours(detected, transform, MIN_PIXELS)
 det.to_file(pred_dir / "detections.gpkg", driver="GPKG")
-write_txt(pred_dir / "config.txt", {"model_dir": model_dir, "zone": args.zone, "bands_dir": new_bands_dir,
-                                    "scene_before": args.scene_before, "scene_after": args.scene_after,
-                                    "threshold": round(threshold, 2), "detections": len(det),
-                                    "area_ha": round(det["area_ha"].sum())})
+write_txt(pred_dir / "config.txt", prediction_config(model_dir, args.zone, threshold, det,
+                                    prediction="new zone", bands_dir=new_bands_dir,
+                                    scene_before=args.scene_before, scene_after=args.scene_after,
+                                    dn_offset_before=offset_before, dn_offset_after=offset_after,
+                                    bands=bands, dst_crs=dst_crs, res=res, grid=f"{H} x {W} px",
+                                    features=feats, forest_pixels=int(mask.sum())))
 print(len(det), "detections,", round(det["area_ha"].sum()), "ha, saved in", pred_dir)

@@ -5,10 +5,13 @@ import rasterio
 from rasterio.features import rasterize
 from sklearn.ensemble import RandomForestClassifier
 
-from functions import ZONE, dataset_dir, dataset_file, build_features, catalog_file, split_dir, new_model_dir, new_prediction_dir, training_config, write_txt, contours, dst_crs, make_grid, res, scores, seed, FOREST_NDVI_MIN, MIN_PIXELS, NEG_RATIO
+from functions import ZONE, dataset_dir, dataset_file, build_features, catalog_file, split_dir, new_model_dir, new_prediction_dir, training_config, prediction_config, write_txt, contours, dst_crs, make_grid, res, scores, seed, FOREST_NDVI_MIN, MIN_PIXELS, NEG_RATIO
 
 # PARAMETERS
 rng = np.random.default_rng(seed)
+N_ESTIMATORS = 300
+MIN_SAMPLES_LEAF = 5
+CLASS_WEIGHT = "balanced_subsample"
 
 cat = gpd.read_file(catalog_file).to_crs(dst_crs)
 H, W, transform = make_grid(cat)
@@ -54,7 +57,7 @@ idx = np.concatenate([pos, neg])
 y = np.concatenate([np.ones(len(pos)), np.zeros(len(neg))])   # 1 = cut
 print("training:", len(pos), "cut /", len(neg), "not cut")
 
-rf = RandomForestClassifier(n_estimators=300, min_samples_leaf=5, class_weight="balanced_subsample", random_state=seed)
+rf = RandomForestClassifier(n_estimators=N_ESTIMATORS, min_samples_leaf=MIN_SAMPLES_LEAF, class_weight=CLASS_WEIGHT, random_state=seed)
 rf.fit(X[idx], y)
 
 for name, importance in sorted(zip(feats, rf.feature_importances_), key=lambda t: -t[1]):
@@ -84,7 +87,11 @@ for name, (score_map, thresholds) in methods.items():
 # SAVE MODEL
 model_dir = new_model_dir("rf")
 joblib.dump({"model": rf, "features": feats, "threshold": best["Random Forest"]}, model_dir / "model.joblib")
-write_txt(model_dir / "config.txt", training_config("rf", n_estimators=300, min_samples_leaf=5, features=feats))
+write_txt(model_dir / "config.txt", training_config("rf", H, W, feats,
+    training_pixels="all cut pixels of the train blocks + NEG_RATIO x as many random not-cut pixels",
+    NEG_RATIO=NEG_RATIO, n_train_cut=len(pos), n_train_not_cut=len(neg),
+    **{"rf | " + k: v for k, v in rf.get_params().items()},   # all the hyperparameters of the forest
+))
 write_txt(model_dir / "metrics.txt", metrics)
 print("model saved in", model_dir)
 
@@ -116,5 +123,5 @@ print("dataset saved in", dataset_file)
 # OUTLINE DETECTION
 det = contours(detected, transform, MIN_PIXELS)
 det.to_file(pred_dir / "detections.gpkg", driver="GPKG")
-write_txt(pred_dir / "config.txt", {"model_dir": model_dir, "zone": ZONE, "threshold": round(best["Random Forest"], 2)})
+write_txt(pred_dir / "config.txt", prediction_config(model_dir, ZONE, best["Random Forest"], det, prediction="training zone, same scenes as the training"))
 print(len(det), "detections,", round(det["area_ha"].sum()), "ha, saved in", pred_dir)

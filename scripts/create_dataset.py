@@ -4,7 +4,7 @@ from rasterio.features import rasterize
 from scipy import ndimage as ndi
 from shapely.geometry import box
 
-from functions import dst_crs, make_grid, seed, catalog_file, split_dir
+from functions import dst_crs, make_grid, seed, catalog_file, split_dir, write_txt
 
 # Settings
 TRAIN_SPLIT = 0.7
@@ -73,3 +73,9 @@ grid.loc[val_blocks, "set"] = "validation"
 grid.loc[test_blocks, "set"] = "test"
 grid.to_file(split_dir / "spatial_split.gpkg", driver="GPKG")
 print("Block split saved in", split_dir / "spatial_split.gpkg")
+# Parameters of the split, copied in the config.txt of each trained model
+write_txt(split_dir / "config.txt", {"method": "random square blocks, each cut goes to the block of its centroid",
+                                     "block_size_m": block_size, "TRAIN_SPLIT": TRAIN_SPLIT,
+                                     "VALIDATION_SPLIT": VALIDATION_SPLIT, "TEST_SPLIT": round(1 - TRAIN_SPLIT - VALIDATION_SPLIT, 2),
+                                     "seed": seed, "n_blocks": n, "cuts_train": len(train), "cuts_val": len(val),
+                                     "cuts_test": len(test)})

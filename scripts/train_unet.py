@@ -6,9 +6,20 @@ from rasterio.features import rasterize
 import tensorflow as tf
 from tensorflow import keras
 
-from functions import ZONE, build_features, catalog_file, split_dir, new_model_dir, new_prediction_dir, training_config, write_txt, contours, dst_crs, make_grid, res, scores, seed, NEG_RATIO, FOREST_NDVI_MIN, MIN_PIXELS
+from functions import ZONE, build_features, catalog_file, split_dir, new_model_dir, new_prediction_dir, training_config, prediction_config, keras_architecture, write_txt, contours, dst_crs, make_grid, res, scores, seed, NEG_RATIO, FOREST_NDVI_MIN, MIN_PIXELS
 
 rng = np.random.default_rng(seed)
+
+# PARAMETERS
+PATCH_SIZE = 32
+N_POS = 5000
+N_NEG = 25000
+N_VAL = 5000
+EPOCHS = 30
+BATCH_SIZE = 32
+PATIENCE = 5
+TILE = 256
+CONTEXT = 32
 
 cat = gpd.read_file(catalog_file).to_crs(dst_crs)
 H, W, transform = make_grid(cat)
@@ -55,7 +66,7 @@ X_grid = np.nan_to_num((X_grid - mean) / std).astype("float32")
 del X, ndvi_post
 
 # PATCH
-patch_size = 32
+patch_size = PATCH_SIZE
 pad = patch_size // 2
 X_padded = np.pad(X_grid, ((pad, pad), (pad, pad), (0, 0)), mode="reflect")
 label_padded = np.pad(label.astype("float32"), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
@@ -64,10 +75,6 @@ del X_grid
 # TRAINING PIXELS
 pos_idx = np.flatnonzero(train_mask & label)
 neg_pool = np.flatnonzero(train_mask & ~label)
-
-N_POS = 5000
-N_NEG = 25000
-N_VAL = 5000
 
 pos_idx = rng.choice(pos_idx,size=min(len(pos_idx), N_POS),replace=False)
 neg_idx = rng.choice(neg_pool,size=min(len(neg_pool), N_NEG),replace=False)
@@ -148,14 +155,14 @@ model.compile(optimizer="adam", loss="binary_crossentropy", metrics=["accuracy",
 
 model.summary()
 
-early_stop = keras.callbacks.EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True)
+early_stop = keras.callbacks.EarlyStopping(monitor="val_loss", patience=PATIENCE, restore_best_weights=True)
 
 history = model.fit(
     x=X_train_patches,
     y=y_train_patches,
     verbose=1,
-    epochs=30,
-    batch_size=32,
+    epochs=EPOCHS,
+    batch_size=BATCH_SIZE,
     validation_data=(X_val_patches, y_val_patches),
     callbacks=[early_stop]
 )
@@ -200,8 +207,20 @@ model_dir = new_model_dir("unet")
 model.save(str(model_dir / "model.keras"))
 np.savez(model_dir / "params.npz", mean=mean, std=std, feats=np.array(feats), threshold=best_threshold, patch_size=patch_size)
 np.savez(model_dir / "history.npz", **history.history)
-write_txt(model_dir / "config.txt", training_config("unet", patch_size=patch_size, epochs_max=30, epochs_done=len(loss),
-                                                    batch_size=32, N_POS=N_POS, N_NEG=N_NEG, N_VAL=N_VAL, features=feats))
+write_txt(model_dir / "config.txt", training_config(
+    "unet", H, W, feats,
+    training_patches="random patches centered on cut / not-cut pixels of the train blocks",
+    N_POS=N_POS, N_NEG=N_NEG, n_train_cut=len(pos_idx), n_train_not_cut=len(neg_idx),
+    validation_patches=f"{len(val_idx)} random patches of the validation blocks (N_VAL={N_VAL})",
+    standardization="mean / std of each feature on the forest pixels of the train blocks",
+    PATCH_SIZE=patch_size, patch_padding="reflect (features), 0 (labels)", label="mask of the whole patch",
+    architecture=" | ".join(keras_architecture(model)), n_parameters=model.count_params(),
+    optimizer={k: v for k, v in model.optimizer.get_config().items() if v is not None},
+    loss_function=model.loss, EPOCHS_MAX=EPOCHS, epochs_done=len(loss), BATCH_SIZE=BATCH_SIZE,
+    early_stopping=f"monitor=val_loss, patience={PATIENCE}, restore_best_weights=True",
+    best_epoch=int(np.argmin(val_loss)) + 1,
+    prediction=f"whole grid by tiles of {TILE} px with {CONTEXT} px of context",
+))
 write_txt(model_dir / "metrics.txt", {"threshold": round(best_threshold, 2), "test precision": round(precision, 3),
                                       "test recall": round(recall, 3), "test IoU": round(iou, 3),
                                       "best val_loss": round(min(val_loss), 4)})
@@ -217,5 +236,5 @@ with rasterio.open(pred_dir / "probability.tif", "w", dtype="float32", nodata=np
 detected = mask & (proba >= best_threshold)
 det = contours(detected, transform, MIN_PIXELS)
 det.to_file(pred_dir / "detections.gpkg", driver="GPKG")
-write_txt(pred_dir / "config.txt", {"model_dir": model_dir, "zone": ZONE, "threshold": round(best_threshold, 2)})
+write_txt(pred_dir / "config.txt", prediction_config(model_dir, ZONE, best_threshold, det, prediction="training zone, same scenes as the training"))
 print(len(det), "detections,", round(det["area_ha"].sum()), "ha, saved in", pred_dir)
