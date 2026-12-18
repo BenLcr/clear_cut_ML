@@ -24,6 +24,43 @@ conda env create -f dev-environment.yml
 conda activate clear_cut_ML
 ```
 
+## Repository layout
+
+```
+clear_cut_ML/
+├── scripts/
+│   ├── functions.py                   settings of the zones, paths, features, scores, polygons
+│   ├── download_sentinel.py           Sentinel-2 bands of the two dates
+│   ├── download_hansen.py             Hansen loss years and their polygons
+│   ├── create_dataset.py              spatial split into 1 km blocks
+│   ├── train_model.py                 NDVI baseline + random forest
+│   ├── train_cnn.py                   CNN
+│   ├── train_unet.py                  U-Net
+│   ├── new_zone_prediction.py         applies a trained model to any pair of scenes
+│   ├── sample_validation.py           random points to label by hand in QGIS
+├── notebooks/
+│   ├── figures.ipynb                  figures
+│   └── common.py
+├── outputs/                           everything the scripts write
+│  ├── zones/<zone>/
+│  │   ├── sentinel/                   bands of the two scenes (.tif)
+│  │   ├── hansen/                     mask.tif, contours.gpkg (loss polygons and their year)
+│  │   ├── dataset/                    dataset.npz, dataset_masks.tif (forest mask, label, set), split/
+│  │   └── validation/                 points.gpkg, points_strata.txt (manual validation)
+│  ├── models/<model>_<zone>_<date>/   one folder per training run
+│  │   ├── model.joblib | model.keras
+│  │   ├── params.npz                  standardisation, threshold, patch size
+│  │   ├── history.npz                 losses and metrics per epoch
+│  │   ├── config.txt                  every parameter needed to reproduce the run
+│  │   └── metrics.txt                 threshold and test scores
+│  └── predictions/<zone>/<run>/       one folder per prediction
+│      ├── probability.tif             probability of a cut for each pixel
+│      ├── detections.gpkg             detected cuts as polygons
+│      └── config.txt                  model, scenes, threshold, number and area of the detections
+├── dev-environment.yml
+└── README.md
+```
+
 ## The pipeline in detail
 
 1. `download_sentinel.py`
@@ -88,22 +125,12 @@ Sentinel2 images (before / after)
 
 ## Usage
 
-Run the commands in this order:
-
 ```
 conda activate clear_cut_ML
 python scripts/download_sentinel.py
 python scripts/download_hansen.py
 python scripts/create_dataset.py
 python scripts/train_model.py
+python scripts/train_cnn.py
+python scripts/train_unet.py
 ```
-
-For the moment, the scripts take no command line arguments, the parameters are variables at the top of each script or in `scripts/function.py` file.
-
-Main outputs in `outputs/results/`:
-
-| File | Content |
-|---|---|
-| `detections_{MODEL}.gpkg` | detected clear-cuts as polygons |
-| `{MODEL}.joblib` | trained model |
-| `dataset_{MODEL}.npz` | saved dataset |
