@@ -6,3 +6,5 @@ outputs/results/*
 !outputs/results/detections_cnn.gpkg
 notebooks/*
 !notebooks/Comparison.ipynb
+!notebooks/figures.ipynb
+!notebooks/common.py
